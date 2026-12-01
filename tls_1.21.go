@@ -194,7 +194,7 @@ func (c *_trsconn) sendAlertLocked(err alert) error {
 // writeRecordLocked writes a TLS record with the given type and payload to the
 // connection and updates the record layer state.
 func (c *_trsconn) writeRecordLocked(typ recordType, firstFragmentLen uint8, data []byte) (int, error) {
-	if c.quic != nil {
+	if c.quic != nil || firstFragmentLen == 0 || int(firstFragmentLen) >= len(data) {
 		return tlsWriteRecordLocked(c, typ, data)
 	}
 

@@ -204,12 +204,10 @@ func (c *_trsconn) writeRecordLocked(typ recordType, firstFragmentLen uint8, dat
 	isFirstLoop := true
 	for len(data) > 0 {
 		m := len(data)
-		if !isFirstLoop {
-			if maxPayload := c.maxPayloadSizeForWrite(typ); m > maxPayload {
-				m = maxPayload
-			}
-		} else {
+		if isFirstLoop && firstFragmentLen > 0 && int(firstFragmentLen) < m {
 			m = int(firstFragmentLen)
+		} else if maxPayload := c.maxPayloadSizeForWrite(typ); m > maxPayload {
+			m = maxPayload
 		}
 
 		_, outBuf = sliceForAppend(outBuf[:0], recordHeaderLen)

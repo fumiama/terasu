@@ -310,7 +310,7 @@ func (c *_trsconn) writeHandshakeRecord(msg handshakeMessage, transcript transcr
 	return c.writeRecordLocked(recordTypeHandshake, firstFragmentLen, data)
 }
 
-func (cout *Conn) clientHandshake(firstFragmentLen uint8) func(context.Context) error {
+func (cout *Conn) clientHandshake(opts Options) func(context.Context) error {
 	return func(ctx context.Context) (err error) {
 		c := (*_trsconn)(unsafe.Pointer(cout))
 
@@ -327,6 +327,9 @@ func (cout *Conn) clientHandshake(firstFragmentLen uint8) func(context.Context) 
 			return err
 		}
 		c.serverName = hello.serverName
+		if opts.TrailingDotSNI {
+			hello.serverName = applyTrailingDotSNI(hello.serverName)
+		}
 
 		session, earlySecret, binderKey, err := c.loadSession(hello)
 		if err != nil {
@@ -348,7 +351,7 @@ func (cout *Conn) clientHandshake(firstFragmentLen uint8) func(context.Context) 
 			}()
 		}
 
-		if _, err := c.writeHandshakeRecord(hello, nil, firstFragmentLen); err != nil {
+		if _, err := c.writeHandshakeRecord(hello, nil, opts.FirstFragmentLen); err != nil {
 			return err
 		}
 

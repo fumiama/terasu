@@ -15,5 +15,14 @@
 ## Usage
 
 ```go
-terasu.Use(tlsConn).Handshake()
+// Uses DefaultTrailingDotSNI (true by default) together with ClientHello record fragmentation.
+err := terasu.Use(tlsConn).Handshake(terasu.DefaultFirstFragmentLen)
+
+// Or configure fragmentation and trailing-dot SNI explicitly per connection:
+err = terasu.Use(tlsConn).HandshakeWithOptions(terasu.Options{
+	FirstFragmentLen: 0, // 0 disables record fragmentation
+	TrailingDotSNI:   true,
+})
 ```
+
+> Go 1.23+ requires building with `-ldflags="-checklinkname=0"`.
