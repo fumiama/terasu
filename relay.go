@@ -1,14 +1,19 @@
 package terasu
 
 import (
+	"errors"
 	"io"
 	"sync"
 )
 
+var errRelayClosed = errors.New("relay closed")
+
 type relay struct {
-	mu  sync.Mutex
-	buf chan []byte
-	rem []byte
+	rmu    sync.Mutex
+	wmu    sync.Mutex
+	buf    chan []byte
+	rem    []byte
+	closed bool
 }
 
 func newrelay() relay {
@@ -17,8 +22,8 @@ func newrelay() relay {
 
 // Read ...
 func (r *relay) Read(p []byte) (n int, err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.rmu.Lock()
+	defer r.rmu.Unlock()
 	switch {
 	case len(p) == 0:
 		return
@@ -35,8 +40,8 @@ func (r *relay) Read(p []byte) (n int, err error) {
 		fallthrough
 	default:
 		for n < len(p) {
-			buf := <-r.buf
-			if len(buf) == 0 {
+			buf, ok := <-r.buf
+			if !ok || len(buf) == 0 {
 				err = io.EOF
 				return
 			}
@@ -59,19 +64,24 @@ func (r *relay) Read(p []byte) (n int, err error) {
 
 // Write ...
 func (r *relay) Write(p []byte) (n int, err error) {
+	r.wmu.Lock()
+	defer r.wmu.Unlock()
+	if r.closed {
+		return 0, errRelayClosed
+	}
 	buf := make([]byte, len(p))
 	n = copy(buf, p)
-	r.buf <- p
+	r.buf <- buf
 	return
 }
 
 // Close ...
 func (r *relay) Close() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.buf != nil {
+	r.wmu.Lock()
+	defer r.wmu.Unlock()
+	if !r.closed {
+		r.closed = true
 		close(r.buf)
-		r.buf = nil
 	}
 	return nil
 }

@@ -2,6 +2,7 @@ package terasu
 
 import (
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
 	"reflect"
@@ -13,12 +14,18 @@ import (
 // DefaultFirstFragmentLen ...
 var DefaultFirstFragmentLen = 4
 
+// DefaultTrailingDotSNI appends a trailing dot to the ClientHello SNI hostname
+// in terasu/tls while keeping certificate verification against Config.ServerName.
+var DefaultTrailingDotSNI = true
+
 // Conn remote: real server; local: relay
 type Conn struct {
-	relay relay
-	isold uintptr
-	init  *sync.Once
-	conn  *net.TCPConn
+	relay    relay
+	isold    uintptr
+	init     *sync.Once
+	done     chan struct{}
+	doneOnce sync.Once
+	conn     *net.TCPConn
 }
 
 // NewConn wraps *net.TCPConn (net.Conn must be *net.TCPConn)
@@ -26,6 +33,7 @@ func NewConn(conn net.Conn) *Conn {
 	c := &Conn{
 		relay: newrelay(),
 		init:  &sync.Once{},
+		done:  make(chan struct{}),
 		conn:  conn.(*net.TCPConn),
 	}
 	switch o := conn.(type) {
@@ -48,7 +56,12 @@ func (conn *Conn) Write(b []byte) (int, error) {
 			_ = conn.relay.Close()
 		}
 	})
-	return conn.relay.Write(b)
+	n, err := conn.relay.Write(b)
+	if errors.Is(err, errRelayClosed) {
+		<-conn.done
+		return conn.conn.Write(b)
+	}
+	return n, err
 }
 
 // ReadFrom when client want to send to server, detect and split.
@@ -57,7 +70,10 @@ func (conn *Conn) ReadFrom(r io.Reader) (n int64, err error) {
 		return conn.conn.ReadFrom(r)
 	}
 
-	defer atomic.StoreUintptr(&conn.isold, 1)
+	defer func() {
+		atomic.StoreUintptr(&conn.isold, 1)
+		conn.doneOnce.Do(func() { close(conn.done) })
+	}()
 
 	// ContentType [0:1]
 	// Version [1:3]
