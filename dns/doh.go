@@ -89,8 +89,9 @@ var trsHTTP2ClientWithSystemDNS = http.Client{
 					continue
 				}
 				tlsConn = tls.Client(conn, cfg)
-				if terasu.DefaultFirstFragmentLen > 0 {
-					err = terasu.Use(tlsConn).HandshakeContext(ctx, terasu.DefaultFirstFragmentLen)
+				opts := terasu.DefaultOptions()
+				if opts.Enabled() {
+					err = terasu.Use(tlsConn).HandshakeContextWithOptions(ctx, opts)
 				} else {
 					err = tlsConn.HandshakeContext(ctx)
 				}
@@ -99,6 +100,9 @@ var trsHTTP2ClientWithSystemDNS = http.Client{
 				}
 				_ = tlsConn.Close()
 				tlsConn = nil
+				if !opts.Enabled() {
+					continue
+				}
 				conn, err = dnsDialer.DialContext(ctx, network, net.JoinHostPort(a, port))
 				if err != nil {
 					continue

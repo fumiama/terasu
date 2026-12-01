@@ -69,8 +69,9 @@ var DefaultClient = http.Client{
 					ctx, cancel = context.WithDeadline(context.Background(), defaultDialer.Deadline)
 					defer cancel()
 				}
-				if terasu.DefaultFirstFragmentLen > 0 {
-					err = terasu.Use(tlsConn).HandshakeContext(ctx, terasu.DefaultFirstFragmentLen)
+				opts := terasu.DefaultOptions()
+				if opts.Enabled() {
+					err = terasu.Use(tlsConn).HandshakeContextWithOptions(ctx, opts)
 				} else {
 					err = tlsConn.HandshakeContext(ctx)
 				}
@@ -79,6 +80,9 @@ var DefaultClient = http.Client{
 				}
 				_ = tlsConn.Close()
 				tlsConn = nil
+				if !opts.Enabled() {
+					continue
+				}
 				conn, err = defaultDialer.DialContext(ctx, network, net.JoinHostPort(a, port))
 				if err != nil {
 					continue

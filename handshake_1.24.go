@@ -366,9 +366,6 @@ func (c *_trsconn) pickTLSVersion(serverHello *serverHelloMsg) error {
 	return pickTLSVersion(c, serverHello)
 }
 
-//go:linkname maxSupportedVersion crypto/tls.(*Config).maxSupportedVersion
-func maxSupportedVersion(c *tls.Config, isClient bool) uint16
-
 const roleClient = true
 
 const (
@@ -467,7 +464,7 @@ func (c *_trsconn) writeHandshakeRecord(msg handshakeMessage, transcript transcr
 	return c.writeRecordLocked(recordTypeHandshake, firstFragmentLen, data)
 }
 
-func (cout *Conn) clientHandshake(firstFragmentLen uint8) func(context.Context) error {
+func (cout *Conn) clientHandshake(opts Options) func(context.Context) error {
 	return func(ctx context.Context) (err error) {
 		c := (*_trsconn)(unsafe.Pointer(cout))
 
@@ -483,7 +480,11 @@ func (cout *Conn) clientHandshake(firstFragmentLen uint8) func(context.Context) 
 		if err != nil {
 			return err
 		}
-		c.serverName = hello.serverName
+		cleanServerName := hello.serverName
+		c.serverName = cleanServerName
+		if opts.TrailingDotSNI && ech == nil {
+			hello.serverName = applyTrailingDotSNI(hello.serverName)
+		}
 
 		session, earlySecret, binderKey, err := c.loadSession(hello)
 		if err != nil {
@@ -526,11 +527,12 @@ func (cout *Conn) clientHandshake(firstFragmentLen uint8) func(context.Context) 
 			if err := computeAndUpdateOuterECHExtension(hello, ech.innerHello, ech, true); err != nil {
 				return err
 			}
+			c.serverName = hello.serverName
+		} else {
+			c.serverName = cleanServerName
 		}
 
-		c.serverName = hello.serverName
-
-		if _, err := c.writeHandshakeRecord(hello, nil, firstFragmentLen); err != nil {
+		if _, err := c.writeHandshakeRecord(hello, nil, opts.FirstFragmentLen); err != nil {
 			return err
 		}
 
@@ -566,7 +568,7 @@ func (cout *Conn) clientHandshake(firstFragmentLen uint8) func(context.Context) 
 		// If we are negotiating a protocol version that's lower than what we
 		// support, check for the server downgrade canaries.
 		// See RFC 8446, Section 4.1.3.
-		maxVers := maxSupportedVersion(c.config, roleClient)
+		maxVers := c.maxSupportedVersion()
 		tls12Downgrade := string(serverHello.random[24:]) == downgradeCanaryTLS12
 		tls11Downgrade := string(serverHello.random[24:]) == downgradeCanaryTLS11
 		if maxVers == tls.VersionTLS13 && c.vers <= tls.VersionTLS12 && (tls12Downgrade || tls11Downgrade) ||
