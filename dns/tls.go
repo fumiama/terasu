@@ -15,5 +15,5 @@ func DialTLSContext(ctx context.Context, network, addr string) (net.Conn, error)
 
 // DialTLSContextWithConfig fills http2.Transport method with terasu and DNS
 func DialTLSContextWithConfig(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
-	return mtls.DialTLSContextCL(ctx, network, addr, cfg, nil)
+	return mtls.DialTLSContextCL(ctx, network, addr, cfg, LookupHost)
 }

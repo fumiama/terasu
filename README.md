@@ -15,6 +15,13 @@
 ## Usage
 
 ```go
+// Enables both trailing-dot SNI (terasu.DefaultTrailingDotSNI = true)
+// and ClientHello record fragmentation (terasu.DefaultFirstFragmentLen = 4).
+trstls.Client(terasu.NewConn(conn), &tls.Config{
+    ServerName: host,
+}).Handshake()
+
+// Or use fragmentation only with standard crypto/tls:
 tls.Client(terasu.NewConn(conn), &tls.Config{
     ServerName: host,
 }).Handshake()
