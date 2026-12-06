@@ -9,15 +9,19 @@ import (
 var errRelayClosed = errors.New("relay closed")
 
 type relay struct {
-	rmu    sync.Mutex
-	wmu    sync.Mutex
-	buf    chan []byte
-	rem    []byte
-	closed bool
+	rmu       sync.Mutex
+	wmu       sync.Mutex
+	buf       chan []byte
+	rem       []byte
+	closing   chan struct{}
+	closeOnce sync.Once
 }
 
 func newrelay() relay {
-	return relay{buf: make(chan []byte, 64)}
+	return relay{
+		buf:     make(chan []byte, 64),
+		closing: make(chan struct{}),
+	}
 }
 
 // Read ...
@@ -63,25 +67,35 @@ func (r *relay) Read(p []byte) (n int, err error) {
 }
 
 // Write ...
-func (r *relay) Write(p []byte) (n int, err error) {
+func (r *relay) Write(p []byte) (int, error) {
 	r.wmu.Lock()
 	defer r.wmu.Unlock()
-	if r.closed {
+	select {
+	case <-r.closing:
+		return 0, errRelayClosed
+	default:
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	buf := append([]byte(nil), p...)
+	select {
+	case r.buf <- buf:
+		return len(buf), nil
+	case <-r.closing:
 		return 0, errRelayClosed
 	}
-	buf := make([]byte, len(p))
-	n = copy(buf, p)
-	r.buf <- buf
-	return
 }
 
 // Close ...
 func (r *relay) Close() error {
-	r.wmu.Lock()
-	defer r.wmu.Unlock()
-	if !r.closed {
-		r.closed = true
+	r.closeOnce.Do(func() {
+		// Wake a blocked writer before taking the send lock. The reader
+		// can then drain every queued write from the closed channel.
+		close(r.closing)
+		r.wmu.Lock()
 		close(r.buf)
-	}
+		r.wmu.Unlock()
+	})
 	return nil
 }

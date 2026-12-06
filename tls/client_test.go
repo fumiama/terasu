@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -384,6 +385,104 @@ func TestDialTLSContextCLFallbackOnStrictGoServer(t *testing.T) {
 	}
 }
 
+func TestFragmentationOnlyHTTP2(t *testing.T) {
+	originalDot := terasu.DefaultTrailingDotSNI
+	originalFrag := terasu.DefaultFirstFragmentLen
+	terasu.DefaultTrailingDotSNI = false
+	terasu.DefaultFirstFragmentLen = 4
+	t.Cleanup(func() {
+		terasu.DefaultTrailingDotSNI = originalDot
+		terasu.DefaultFirstFragmentLen = originalFrag
+	})
+
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+
+	transport := server.Client().Transport.(*http.Transport).Clone()
+	transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		cfg := transport.TLSClientConfig.Clone()
+		cfg.ServerName = "example.com"
+		cfg.NextProtos = []string{"h2", "http/1.1"}
+		return DialTLSContextWithConfigAndSystemResolver(ctx, network, addr, cfg)
+	}
+	defer transport.CloseIdleConnections()
+
+	client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	resp, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.ProtoMajor != 2 || resp.TLS == nil || resp.TLS.NegotiatedProtocol != "h2" {
+		t.Fatalf("protocol = %q, TLS = %+v, want HTTP/2 with TLS state", resp.Proto, resp.TLS)
+	}
+}
+
+func TestClientKeepsStandardTLSCallbacksAndSessionCache(t *testing.T) {
+	const host = "example.com"
+	_, _, _, cert, roots := generateTestCertBundle(t, host)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.TLS = &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		ClientAuth:   tls.RequestClientCert,
+		MaxVersion:   tls.VersionTLS12,
+	}
+	server.StartTLS()
+	defer server.Close()
+
+	type handshakeKey struct{}
+	var certCalls, verifyCalls int
+	config := &tls.Config{
+		ServerName:         host,
+		RootCAs:            roots,
+		MaxVersion:         tls.VersionTLS12,
+		ClientSessionCache: tls.NewLRUClientSessionCache(1),
+		GetClientCertificate: func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			certCalls++
+			if ctx := info.Context(); ctx == nil || ctx.Value(handshakeKey{}) != host {
+				return nil, errors.New("missing client certificate handshake context")
+			}
+			return &tls.Certificate{}, nil
+		},
+		VerifyConnection: func(state tls.ConnectionState) error {
+			verifyCalls++
+			if state.ServerName != host || len(state.VerifiedChains) == 0 {
+				return errors.New("missing verified TLS state")
+			}
+			return nil
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithValue(context.Background(), handshakeKey{}, host), 5*time.Second)
+	defer cancel()
+	for _, wantResume := range []bool{false, true} {
+		raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		conn, ok := ClientWithOptions(raw, config, Options{TrailingDotSNI: true}).(*tls.Conn)
+		if !ok {
+			t.Fatal("expected a standard TLS connection")
+		}
+		if err := conn.HandshakeContext(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if conn.ConnectionState().DidResume != wantResume {
+			t.Fatalf("DidResume = %v, want %v", !wantResume, wantResume)
+		}
+	}
+	if certCalls != 1 || verifyCalls != 2 {
+		t.Fatalf("certificate callback calls = %d, verification callback calls = %d, want 1 and 2", certCalls, verifyCalls)
+	}
+}
+
 func TestClientTrailingDotSNIWithOpenSSL(t *testing.T) {
 	opensslBin, err := exec.LookPath("openssl")
 	if err != nil {
@@ -461,17 +560,16 @@ func TestClientTrailingDotSNIWithOpenSSL(t *testing.T) {
 			if err != nil {
 				t.Fatalf("dial failed: %v", err)
 			}
-			var verifyConnSNI string
-			c := ClientWithOptions(terasu.NewConn(raw), &tls.Config{
+			defer raw.Close()
+			c, ok := ClientWithOptions(terasu.NewConn(raw), &tls.Config{
 				ServerName: host,
 				RootCAs:    roots,
 				MinVersion: tls.VersionTLS12,
 				MaxVersion: tc.maxVersion,
-				VerifyConnection: func(cs tls.ConnectionState) error {
-					verifyConnSNI = cs.ServerName
-					return nil
-				},
-			}, Options{TrailingDotSNI: true})
+			}, Options{TrailingDotSNI: true}).(*Conn)
+			if !ok {
+				t.Fatal("expected the trailing-dot TLS backend")
+			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			err = c.HandshakeContext(ctx)
@@ -482,11 +580,13 @@ func TestClientTrailingDotSNIWithOpenSSL(t *testing.T) {
 			}
 			defer c.Close()
 
-			if got := c.ConnectionState().ServerName; got != host {
-				t.Errorf("ConnectionState().ServerName = %q, want %q", got, host)
+			state := c.ConnectionState()
+			if state.ServerName != host || len(state.VerifiedChains) == 0 {
+				t.Fatalf("expected a verified TLS connection to %q, got ServerName %q", host, state.ServerName)
 			}
-			if verifyConnSNI != host {
-				t.Errorf("VerifyConnection ServerName = %q, want %q", verifyConnSNI, host)
+			material, err := state.ExportKeyingMaterial("terasu test", nil, 32)
+			if err != nil || len(material) != 32 {
+				t.Fatalf("exporter produced %d bytes, err = %v", len(material), err)
 			}
 			if _, err := c.Write([]byte("GET / HTTP/1.0\r\nHost: example.com\r\n\r\n")); err != nil {
 				t.Fatalf("write failed: %v", err)

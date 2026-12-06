@@ -50,11 +50,10 @@ func (conn *Conn) Write(b []byte) (int, error) {
 	if atomic.LoadUintptr(&conn.isold) != 0 || DefaultFirstFragmentLen == 0 {
 		return conn.conn.Write(b)
 	}
-	go conn.init.Do(func() {
-		_, err := io.Copy(conn, &conn.relay)
-		if err != nil {
-			_ = conn.relay.Close()
-		}
+	conn.init.Do(func() {
+		go func() {
+			_, _ = io.Copy(conn, &conn.relay)
+		}()
 	})
 	n, err := conn.relay.Write(b)
 	if errors.Is(err, errRelayClosed) {
@@ -71,6 +70,7 @@ func (conn *Conn) ReadFrom(r io.Reader) (n int64, err error) {
 	}
 
 	defer func() {
+		_ = conn.relay.Close()
 		atomic.StoreUintptr(&conn.isold, 1)
 		conn.doneOnce.Do(func() { close(conn.done) })
 	}()
@@ -190,7 +190,9 @@ func (conn *Conn) WriteTo(w io.Writer) (int64, error) {
 
 // Close closes the connection.
 func (conn *Conn) Close() error {
-	return conn.conn.Close()
+	err := conn.conn.Close()
+	_ = conn.relay.Close()
+	return err
 }
 
 // LocalAddr returns the local network address.

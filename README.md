@@ -27,6 +27,19 @@ tls.Client(terasu.NewConn(conn), &tls.Config{
 }).Handshake()
 ```
 
+`trstls.Client` returns a `*trstls.Conn` for trailing-dot SNI and a
+`*tls.Conn` for standard TLS. Configurations that set ECH, a client session
+cache, `GetClientCertificate`, or `VerifyConnection` use standard TLS to
+preserve those settings. Both connection types provide a native
+`ConnectionState` with key export after a successful handshake.
+
+Use `terasu/http` for direct HTTPS over HTTP/1.1 and `terasu/http2` for
+HTTP/2. Go's `http.Transport` requires a `*tls.Conn` for automatic HTTP/2
+dispatch from a custom TLS dialer. When a request uses uTLS, `Response.TLS`
+is nil in both clients. Use the `*trstls.Conn` from `httptrace.GotConn` for
+its native state, or set `terasu.DefaultTrailingDotSNI = false` before
+starting requests to use `*tls.Conn` and populate `Response.TLS`.
+
 ## Custom Plugin
 
 Custom plugin code is located in the `ext/custom` directory. You can write and build your own plugin.

@@ -31,15 +31,19 @@ func DefaultOptions() Options {
 	}
 }
 
-// Conn represents a TLS client connection compatible with net/http and
-// golang.org/x/net/http2 via net.Conn, HandshakeContext, and ConnectionState.
-type Conn struct {
-	stdConn *tls.Conn
-	uConn   *utls.UConn
-	uCfg    *utls.Config
+// ClientConn is a TLS connection backed by either crypto/tls or uTLS.
+// Its concrete type is *tls.Conn or *Conn, respectively.
+type ClientConn interface {
+	net.Conn
+	Handshake() error
+	HandshakeContext(context.Context) error
+}
 
-	trailingDotSNI bool
-	maxVersion     uint16
+// Conn is a uTLS client connection with trailing-dot SNI.
+type Conn struct {
+	uConn      *utls.UConn
+	uCfg       *utls.Config
+	maxVersion uint16
 
 	prepOnce sync.Once
 	prepErr  error
@@ -50,16 +54,20 @@ type Conn struct {
 
 // Client returns a new TLS client connection using conn as the underlying
 // transport and DefaultOptions().
-func Client(conn net.Conn, config *tls.Config) *Conn {
+func Client(conn net.Conn, config *tls.Config) ClientConn {
 	return ClientWithOptions(conn, config, DefaultOptions())
 }
 
 // ClientWithOptions returns a new TLS client connection with explicit options.
-func ClientWithOptions(conn net.Conn, config *tls.Config, opts Options) *Conn {
-	if !opts.TrailingDotSNI {
-		return &Conn{
-			stdConn: tls.Client(conn, config),
-		}
+// ECH, a session cache, GetClientCertificate, or VerifyConnection selects
+// crypto/tls so those settings keep their standard-library semantics.
+func ClientWithOptions(conn net.Conn, config *tls.Config, opts Options) ClientConn {
+	if config == nil {
+		config = &tls.Config{}
+	}
+	if !opts.TrailingDotSNI || config.ClientSessionCache != nil ||
+		config.GetClientCertificate != nil || config.VerifyConnection != nil || requiresECH(config) {
+		return tls.Client(conn, config)
 	}
 	ucfg := toUTLSConfig(config)
 	maxVer := ucfg.MaxVersion
@@ -71,10 +79,9 @@ func ClientWithOptions(conn net.Conn, config *tls.Config, opts Options) *Conn {
 	}
 	uconn := utls.UClient(conn, ucfg, utls.HelloGolang)
 	return &Conn{
-		uConn:          uconn,
-		uCfg:           ucfg,
-		trailingDotSNI: true,
-		maxVersion:     maxVer,
+		uConn:      uconn,
+		uCfg:       ucfg,
+		maxVersion: maxVer,
 	}
 }
 
@@ -86,9 +93,6 @@ func applyTrailingDotSNI(serverName string) string {
 }
 
 func (c *Conn) prepare() error {
-	if c.uConn == nil {
-		return nil
-	}
 	c.prepOnce.Do(func() {
 		if err := c.uConn.BuildHandshakeState(); err != nil {
 			c.prepErr = err
@@ -125,9 +129,7 @@ func (c *Conn) prepare() error {
 		}
 		if hello != nil {
 			c.cleanSNI = hello.ServerName
-			if c.trailingDotSNI {
-				hello.ServerName = applyTrailingDotSNI(c.cleanSNI)
-			}
+			hello.ServerName = applyTrailingDotSNI(hello.ServerName)
 		}
 	})
 	return c.prepErr
@@ -140,9 +142,6 @@ func (c *Conn) Handshake() error {
 
 // HandshakeContext runs the client handshake protocol with ctx.
 func (c *Conn) HandshakeContext(ctx context.Context) error {
-	if c.stdConn != nil {
-		return c.stdConn.HandshakeContext(ctx)
-	}
 	if err := c.prepare(); err != nil {
 		return err
 	}
@@ -153,19 +152,18 @@ func (c *Conn) HandshakeContext(ctx context.Context) error {
 	return err
 }
 
-// ConnectionState returns basic TLS details about the connection.
-func (c *Conn) ConnectionState() tls.ConnectionState {
-	if c.stdConn != nil {
-		return c.stdConn.ConnectionState()
+// ConnectionState returns the native uTLS state, including its key exporter
+// after a successful handshake. ServerName is reported without the trailing dot.
+func (c *Conn) ConnectionState() utls.ConnectionState {
+	state := c.uConn.ConnectionState()
+	if state.HandshakeComplete {
+		state.ServerName = c.cleanSNI
 	}
-	return fromUTLSConnectionState(c.uConn.ConnectionState(), c.cleanSNI)
+	return state
 }
 
 // Read reads data from the connection.
 func (c *Conn) Read(b []byte) (int, error) {
-	if c.stdConn != nil {
-		return c.stdConn.Read(b)
-	}
 	if !c.handshakeDone.Load() {
 		if err := c.Handshake(); err != nil {
 			return 0, err
@@ -176,9 +174,6 @@ func (c *Conn) Read(b []byte) (int, error) {
 
 // Write writes data to the connection.
 func (c *Conn) Write(b []byte) (int, error) {
-	if c.stdConn != nil {
-		return c.stdConn.Write(b)
-	}
 	if !c.handshakeDone.Load() {
 		if err := c.Handshake(); err != nil {
 			return 0, err
@@ -189,56 +184,35 @@ func (c *Conn) Write(b []byte) (int, error) {
 
 // Close closes the connection.
 func (c *Conn) Close() error {
-	if c.stdConn != nil {
-		return c.stdConn.Close()
-	}
 	return c.uConn.Close()
 }
 
 // LocalAddr returns the local network address.
 func (c *Conn) LocalAddr() net.Addr {
-	if c.stdConn != nil {
-		return c.stdConn.LocalAddr()
-	}
 	return c.uConn.LocalAddr()
 }
 
 // RemoteAddr returns the remote network address.
 func (c *Conn) RemoteAddr() net.Addr {
-	if c.stdConn != nil {
-		return c.stdConn.RemoteAddr()
-	}
 	return c.uConn.RemoteAddr()
 }
 
 // SetDeadline sets the read and write deadlines associated with the connection.
 func (c *Conn) SetDeadline(t time.Time) error {
-	if c.stdConn != nil {
-		return c.stdConn.SetDeadline(t)
-	}
 	return c.uConn.SetDeadline(t)
 }
 
 // SetReadDeadline sets the deadline for future Read calls.
 func (c *Conn) SetReadDeadline(t time.Time) error {
-	if c.stdConn != nil {
-		return c.stdConn.SetReadDeadline(t)
-	}
 	return c.uConn.SetReadDeadline(t)
 }
 
 // SetWriteDeadline sets the deadline for future Write calls.
 func (c *Conn) SetWriteDeadline(t time.Time) error {
-	if c.stdConn != nil {
-		return c.stdConn.SetWriteDeadline(t)
-	}
 	return c.uConn.SetWriteDeadline(t)
 }
 
 func toUTLSConfig(cfg *tls.Config) *utls.Config {
-	if cfg == nil {
-		return &utls.Config{}
-	}
 	ucfg := &utls.Config{
 		Rand:                        cfg.Rand,
 		Time:                        cfg.Time,
@@ -261,36 +235,10 @@ func toUTLSConfig(cfg *tls.Config) *utls.Config {
 			ucfg.Certificates[i] = toUTLSCertificate(cert)
 		}
 	}
-	if cfg.GetClientCertificate != nil {
-		getCert := cfg.GetClientCertificate
-		ucfg.GetClientCertificate = func(info *utls.CertificateRequestInfo) (*utls.Certificate, error) {
-			req := &tls.CertificateRequestInfo{
-				AcceptableCAs:    info.AcceptableCAs,
-				SignatureSchemes: make([]tls.SignatureScheme, len(info.SignatureSchemes)),
-				Version:          info.Version,
-			}
-			for i, s := range info.SignatureSchemes {
-				req.SignatureSchemes[i] = tls.SignatureScheme(s)
-			}
-			cert, err := getCert(req)
-			if err != nil || cert == nil {
-				return nil, err
-			}
-			uc := toUTLSCertificate(*cert)
-			return &uc, nil
-		}
-	}
 	if len(cfg.CurvePreferences) > 0 {
 		ucfg.CurvePreferences = make([]utls.CurveID, len(cfg.CurvePreferences))
 		for i, id := range cfg.CurvePreferences {
 			ucfg.CurvePreferences[i] = utls.CurveID(id)
-		}
-	}
-	if cfg.VerifyConnection != nil {
-		verifyConn := cfg.VerifyConnection
-		cleanSNI := strings.TrimRight(cfg.ServerName, ".")
-		ucfg.VerifyConnection = func(st utls.ConnectionState) error {
-			return verifyConn(fromUTLSConnectionState(st, cleanSNI))
 		}
 	}
 	return ucfg
@@ -316,24 +264,4 @@ func toUTLSSignatureSchemes(schemes []tls.SignatureScheme) []utls.SignatureSchem
 		out[i] = utls.SignatureScheme(s)
 	}
 	return out
-}
-
-func fromUTLSConnectionState(st utls.ConnectionState, cleanSNI string) tls.ConnectionState {
-	serverName := strings.TrimSuffix(st.ServerName, ".")
-	if serverName == "" {
-		serverName = cleanSNI
-	}
-	return tls.ConnectionState{
-		Version:                     st.Version,
-		HandshakeComplete:           st.HandshakeComplete,
-		DidResume:                   st.DidResume,
-		CipherSuite:                 st.CipherSuite,
-		NegotiatedProtocol:          st.NegotiatedProtocol,
-		ServerName:                  serverName,
-		PeerCertificates:            st.PeerCertificates,
-		VerifiedChains:              st.VerifiedChains,
-		SignedCertificateTimestamps: st.SignedCertificateTimestamps,
-		OCSPResponse:                st.OCSPResponse,
-		TLSUnique:                   st.TLSUnique,
-	}
 }

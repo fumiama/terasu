@@ -47,7 +47,8 @@ func DialTLSContextCL(
 	}
 	var conn net.Conn
 	var tlsConn net.Conn
-	useTerasu := terasu.DefaultFirstFragmentLen > 0 || terasu.DefaultTrailingDotSNI
+	opts := DefaultOptions()
+	useTerasu := terasu.DefaultFirstFragmentLen > 0 || opts.TrailingDotSNI
 	for _, a := range addrs {
 		dialCtx, dialCancel := dialContextWithDefaults(ctx)
 		conn, err = dialer.DefaultDialer.DialContext(dialCtx, network, net.JoinHostPort(a, port))
@@ -56,7 +57,7 @@ func DialTLSContextCL(
 			continue
 		}
 		if useTerasu {
-			trsConn := Client(terasu.NewConn(conn), cfg)
+			trsConn := ClientWithOptions(terasu.NewConn(conn), cfg, opts)
 			hsCtx, hsCancel := dialContextWithDefaults(ctx)
 			err = trsConn.HandshakeContext(hsCtx)
 			hsCancel()
