@@ -1,4 +1,4 @@
-package tls
+package trs
 
 import (
 	"bytes"
@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	utls "github.com/refraction-networking/utls"
 
 	"github.com/fumiama/terasu"
 )
@@ -480,6 +482,69 @@ func TestClientKeepsStandardTLSCallbacksAndSessionCache(t *testing.T) {
 	}
 	if certCalls != 1 || verifyCalls != 2 {
 		t.Fatalf("certificate callback calls = %d, verification callback calls = %d, want 1 and 2", certCalls, verifyCalls)
+	}
+}
+
+func TestClientKeepsEmptyCipherSuiteList(t *testing.T) {
+	_, _, _, cert, _ := generateTestCertBundle(t, "example.com")
+	for _, tc := range []struct {
+		name         string
+		version      uint16
+		cipherSuites []uint16
+		wantSuccess  bool
+	}{
+		{"TLS12_defaults", tls.VersionTLS12, nil, true},
+		{"TLS12_empty", tls.VersionTLS12, []uint16{}, false},
+		{"TLS13_empty", tls.VersionTLS13, []uint16{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, peer := net.Pipe()
+			defer raw.Close()
+			defer peer.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+
+			server := tls.Server(peer, &tls.Config{
+				Certificates: []tls.Certificate{cert},
+				MinVersion:   tc.version,
+				MaxVersion:   tc.version,
+			})
+			serverResult := make(chan error, 1)
+			go func() { serverResult <- server.HandshakeContext(ctx) }()
+
+			// Omit SNI so the Go test server accepts the uTLS ClientHello.
+			client, ok := Client(raw, &tls.Config{
+				InsecureSkipVerify: true,
+				MinVersion:         tc.version,
+				MaxVersion:         tc.version,
+				CipherSuites:       tc.cipherSuites,
+			}).(*Conn)
+			if !ok {
+				t.Fatal("expected the default uTLS backend")
+			}
+			clientErr := client.HandshakeContext(ctx)
+			serverErr := <-serverResult
+			if ctx.Err() != nil || (clientErr == nil) != tc.wantSuccess || (serverErr == nil) != tc.wantSuccess {
+				t.Fatalf("handshake errors: client = %v, server = %v, want success = %t", clientErr, serverErr, tc.wantSuccess)
+			}
+		})
+	}
+}
+
+func TestClientCertificateKeepsEmptySignatureSchemeList(t *testing.T) {
+	_, _, _, cert, _ := generateTestCertBundle(t, "example.com")
+	req := utls.CertificateRequestInfo{
+		Version:          utls.VersionTLS13,
+		SignatureSchemes: []utls.SignatureScheme{utls.ECDSAWithP256AndSHA256},
+	}
+	converted := toUTLSCertificate(cert)
+	if err := req.SupportsCertificate(&converted); err != nil {
+		t.Fatalf("default signature schemes rejected the certificate: %v", err)
+	}
+	cert.SupportedSignatureAlgorithms = []tls.SignatureScheme{}
+	converted = toUTLSCertificate(cert)
+	if err := req.SupportsCertificate(&converted); err == nil {
+		t.Fatal("empty signature scheme list permitted the certificate")
 	}
 }
 

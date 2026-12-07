@@ -1,6 +1,6 @@
 //go:build go1.23
 
-package tls
+package trs
 
 import (
 	"context"

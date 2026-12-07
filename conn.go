@@ -15,7 +15,7 @@ import (
 var DefaultFirstFragmentLen = 4
 
 // DefaultTrailingDotSNI appends a trailing dot to the ClientHello SNI hostname
-// in terasu/tls while keeping certificate verification against Config.ServerName.
+// in terasu/trs while keeping certificate verification against Config.ServerName.
 var DefaultTrailingDotSNI = true
 
 // Conn remote: real server; local: relay

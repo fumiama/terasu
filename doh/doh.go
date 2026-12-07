@@ -12,7 +12,7 @@ import (
 	"golang.org/x/net/http2"
 
 	"github.com/fumiama/terasu/ip"
-	"github.com/fumiama/terasu/tls"
+	"github.com/fumiama/terasu/trs"
 )
 
 // RecordType ...
@@ -78,7 +78,7 @@ func (jr *Response) Hosts() []string {
 
 var trsHTTP2ClientWithSystemDNS = http.Client{
 	Transport: &http2.Transport{
-		DialTLSContext: tls.DialTLSContextWithConfigAndSystemResolver,
+		DialTLSContext: trs.DialTLSContextWithConfigAndSystemResolver,
 	},
 }
 

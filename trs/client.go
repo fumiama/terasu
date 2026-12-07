@@ -1,11 +1,12 @@
-// Package tls provides TLS client helpers with terasu ClientHello evasion.
-package tls
+// Package trs provides TLS clients with trailing-dot SNI.
+package trs
 
 import (
 	"context"
 	"crypto/tls"
 	"errors"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,20 +54,21 @@ type Conn struct {
 }
 
 // Client returns a new TLS client connection using conn as the underlying
-// transport and DefaultOptions().
+// transport. It enables trailing-dot SNI by default.
 func Client(conn net.Conn, config *tls.Config) ClientConn {
 	return ClientWithOptions(conn, config, DefaultOptions())
 }
 
 // ClientWithOptions returns a new TLS client connection with explicit options.
-// ECH, a session cache, GetClientCertificate, or VerifyConnection selects
-// crypto/tls so those settings keep their standard-library semantics.
+// ECH, a session cache, GetClientCertificate, VerifyConnection, or explicit
+// curves unsupported by uTLS select crypto/tls to preserve those settings.
 func ClientWithOptions(conn net.Conn, config *tls.Config, opts Options) ClientConn {
 	if config == nil {
 		config = &tls.Config{}
 	}
 	if !opts.TrailingDotSNI || config.ClientSessionCache != nil ||
-		config.GetClientCertificate != nil || config.VerifyConnection != nil || requiresECH(config) {
+		config.GetClientCertificate != nil || config.VerifyConnection != nil ||
+		requiresECH(config) || !supportsCurvePreferences(config.CurvePreferences) {
 		return tls.Client(conn, config)
 	}
 	ucfg := toUTLSConfig(config)
@@ -83,6 +85,18 @@ func ClientWithOptions(conn net.Conn, config *tls.Config, opts Options) ClientCo
 		uCfg:       ucfg,
 		maxVersion: maxVer,
 	}
+}
+
+func supportsCurvePreferences(curves []tls.CurveID) bool {
+	// These are the crypto/tls groups supported by the pinned uTLS version.
+	for _, curve := range curves {
+		switch curve {
+		case tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func applyTrailingDotSNI(serverName string) string {
@@ -221,7 +235,7 @@ func toUTLSConfig(cfg *tls.Config) *utls.Config {
 		NextProtos:                  append([]string(nil), cfg.NextProtos...),
 		ServerName:                  cfg.ServerName,
 		InsecureSkipVerify:          cfg.InsecureSkipVerify,
-		CipherSuites:                append([]uint16(nil), cfg.CipherSuites...),
+		CipherSuites:                slices.Clone(cfg.CipherSuites),
 		SessionTicketsDisabled:      cfg.SessionTicketsDisabled,
 		MinVersion:                  cfg.MinVersion,
 		MaxVersion:                  cfg.MaxVersion,
@@ -256,7 +270,7 @@ func toUTLSCertificate(cert tls.Certificate) utls.Certificate {
 }
 
 func toUTLSSignatureSchemes(schemes []tls.SignatureScheme) []utls.SignatureScheme {
-	if len(schemes) == 0 {
+	if schemes == nil {
 		return nil
 	}
 	out := make([]utls.SignatureScheme, len(schemes))

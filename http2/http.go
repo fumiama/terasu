@@ -13,7 +13,7 @@ import (
 	"golang.org/x/net/http2"
 
 	"github.com/fumiama/terasu/dns"
-	trstls "github.com/fumiama/terasu/tls"
+	"github.com/fumiama/terasu/trs"
 )
 
 // DefaultClient is the default HTTP2 client that supports HTTP/2 and DNS resolution
@@ -32,7 +32,7 @@ func dialTLSContext(ctx context.Context, network, addr string, config *tls.Confi
 	switch c := conn.(type) {
 	case *tls.Conn:
 		protocol = c.ConnectionState().NegotiatedProtocol
-	case *trstls.Conn:
+	case *trs.Conn:
 		protocol = c.ConnectionState().NegotiatedProtocol
 	}
 	if protocol != http2.NextProtoTLS {
