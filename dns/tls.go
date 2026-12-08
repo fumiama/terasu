@@ -5,15 +5,16 @@ import (
 	"crypto/tls"
 	"net"
 
-	mtls "github.com/fumiama/terasu/tls"
+	"github.com/fumiama/terasu/trs"
 )
 
-// DialTLSContext fills http.Transport method with terasu and DNS
+// DialTLSContext dials HTTPS with terasu and DNS without advertising HTTP/2.
+// Use DialTLSContextWithConfig with an HTTP/2 transport to negotiate h2.
 func DialTLSContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	return DialTLSContextWithConfig(ctx, network, addr, nil)
 }
 
 // DialTLSContextWithConfig fills http2.Transport method with terasu and DNS
 func DialTLSContextWithConfig(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
-	return mtls.DialTLSContextCL(ctx, network, addr, cfg, nil)
+	return trs.DialTLSContextCL(ctx, network, addr, cfg, LookupHost)
 }

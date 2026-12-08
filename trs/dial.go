@@ -1,4 +1,4 @@
-package tls
+package trs
 
 import (
 	"context"
@@ -46,49 +46,53 @@ func DialTLSContextCL(
 		}
 	}
 	var conn net.Conn
-	var tlsConn *tls.Conn
+	var tlsConn net.Conn
+	opts := DefaultOptions()
+	useTerasu := terasu.DefaultFirstFragmentLen > 0 || opts.TrailingDotSNI
 	for _, a := range addrs {
-		if dialer.DefaultDialer.Timeout != 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(context.Background(), dialer.DefaultDialer.Timeout)
-			defer cancel()
-		} else if !dialer.DefaultDialer.Deadline.IsZero() {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithDeadline(context.Background(), dialer.DefaultDialer.Deadline)
-			defer cancel()
-		}
-		conn, err = dialer.DefaultDialer.DialContext(ctx, network, net.JoinHostPort(a, port))
+		dialCtx, dialCancel := dialContextWithDefaults(ctx)
+		conn, err = dialer.DefaultDialer.DialContext(dialCtx, network, net.JoinHostPort(a, port))
+		dialCancel()
 		if err != nil {
 			continue
 		}
-		tlsConn = tls.Client(terasu.NewConn(conn), cfg)
-		// re-init ctx due to deadline settings in tcp dial
-		if dialer.DefaultDialer.Timeout != 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(context.Background(), dialer.DefaultDialer.Timeout)
-			defer cancel()
-		} else if !dialer.DefaultDialer.Deadline.IsZero() {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithDeadline(context.Background(), dialer.DefaultDialer.Deadline)
-			defer cancel()
+		if useTerasu {
+			trsConn := ClientWithOptions(terasu.NewConn(conn), cfg, opts)
+			hsCtx, hsCancel := dialContextWithDefaults(ctx)
+			err = trsConn.HandshakeContext(hsCtx)
+			hsCancel()
+			if err == nil {
+				tlsConn = trsConn
+				break
+			}
+			_ = trsConn.Close()
+
+			retryDialCtx, retryDialCancel := dialContextWithDefaults(ctx)
+			conn, err = dialer.DefaultDialer.DialContext(retryDialCtx, network, net.JoinHostPort(a, port))
+			retryDialCancel()
+			if err != nil {
+				continue
+			}
 		}
-		err = tlsConn.HandshakeContext(ctx)
+		plainConn := tls.Client(conn, cfg)
+		hsCtx, hsCancel := dialContextWithDefaults(ctx)
+		err = plainConn.HandshakeContext(hsCtx)
+		hsCancel()
 		if err == nil {
+			tlsConn = plainConn
 			break
 		}
-		_ = tlsConn.Close()
-		tlsConn = nil
-		conn, err = dialer.DefaultDialer.DialContext(ctx, network, net.JoinHostPort(a, port))
-		if err != nil {
-			continue
-		}
-		tlsConn = tls.Client(terasu.NewConn(conn), cfg)
-		err = tlsConn.HandshakeContext(ctx)
-		if err == nil {
-			break
-		}
-		_ = tlsConn.Close()
-		tlsConn = nil
+		_ = plainConn.Close()
 	}
 	return tlsConn, err
+}
+
+func dialContextWithDefaults(parent context.Context) (context.Context, context.CancelFunc) {
+	if dialer.DefaultDialer.Timeout != 0 {
+		return context.WithTimeout(parent, dialer.DefaultDialer.Timeout)
+	}
+	if !dialer.DefaultDialer.Deadline.IsZero() {
+		return context.WithDeadline(parent, dialer.DefaultDialer.Deadline)
+	}
+	return parent, func() {}
 }

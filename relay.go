@@ -1,24 +1,33 @@
 package terasu
 
 import (
+	"errors"
 	"io"
 	"sync"
 )
 
+var errRelayClosed = errors.New("relay closed")
+
 type relay struct {
-	mu  sync.Mutex
-	buf chan []byte
-	rem []byte
+	rmu       sync.Mutex
+	wmu       sync.Mutex
+	buf       chan []byte
+	rem       []byte
+	closing   chan struct{}
+	closeOnce sync.Once
 }
 
 func newrelay() relay {
-	return relay{buf: make(chan []byte, 64)}
+	return relay{
+		buf:     make(chan []byte, 64),
+		closing: make(chan struct{}),
+	}
 }
 
 // Read ...
 func (r *relay) Read(p []byte) (n int, err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.rmu.Lock()
+	defer r.rmu.Unlock()
 	switch {
 	case len(p) == 0:
 		return
@@ -35,8 +44,8 @@ func (r *relay) Read(p []byte) (n int, err error) {
 		fallthrough
 	default:
 		for n < len(p) {
-			buf := <-r.buf
-			if len(buf) == 0 {
+			buf, ok := <-r.buf
+			if !ok || len(buf) == 0 {
 				err = io.EOF
 				return
 			}
@@ -58,20 +67,35 @@ func (r *relay) Read(p []byte) (n int, err error) {
 }
 
 // Write ...
-func (r *relay) Write(p []byte) (n int, err error) {
-	buf := make([]byte, len(p))
-	n = copy(buf, p)
-	r.buf <- p
-	return
+func (r *relay) Write(p []byte) (int, error) {
+	r.wmu.Lock()
+	defer r.wmu.Unlock()
+	select {
+	case <-r.closing:
+		return 0, errRelayClosed
+	default:
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	buf := append([]byte(nil), p...)
+	select {
+	case r.buf <- buf:
+		return len(buf), nil
+	case <-r.closing:
+		return 0, errRelayClosed
+	}
 }
 
 // Close ...
 func (r *relay) Close() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.buf != nil {
+	r.closeOnce.Do(func() {
+		// Wake a blocked writer before taking the send lock. The reader
+		// can then drain every queued write from the closed channel.
+		close(r.closing)
+		r.wmu.Lock()
 		close(r.buf)
-		r.buf = nil
-	}
+		r.wmu.Unlock()
+	})
 	return nil
 }

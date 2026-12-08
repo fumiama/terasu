@@ -15,7 +15,8 @@
 ## Usage
 
 ```go
-tls.Client(terasu.NewConn(conn), &tls.Config{
+// trs.Client adds a trailing dot to SNI by default.
+trs.Client(terasu.NewConn(conn), &tls.Config{
     ServerName: host,
 }).Handshake()
 ```

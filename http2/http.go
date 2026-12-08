@@ -2,19 +2,44 @@
 package http2
 
 import (
+	"context"
+	"crypto/tls"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 
-	"github.com/fumiama/terasu/dns"
 	"golang.org/x/net/http2"
+
+	"github.com/fumiama/terasu/dns"
+	"github.com/fumiama/terasu/trs"
 )
 
 // DefaultClient is the default HTTP2 client that supports HTTP/2 and DNS resolution
 var DefaultClient = http.Client{
 	Transport: &http2.Transport{
-		DialTLSContext: dns.DialTLSContextWithConfig,
+		DialTLSContext: dialTLSContext,
 	},
+}
+
+func dialTLSContext(ctx context.Context, network, addr string, config *tls.Config) (net.Conn, error) {
+	conn, err := dns.DialTLSContextWithConfig(ctx, network, addr, config)
+	if err != nil {
+		return nil, err
+	}
+	var protocol string
+	switch c := conn.(type) {
+	case *tls.Conn:
+		protocol = c.ConnectionState().NegotiatedProtocol
+	case *trs.Conn:
+		protocol = c.ConnectionState().NegotiatedProtocol
+	}
+	if protocol != http2.NextProtoTLS {
+		_ = conn.Close()
+		return nil, fmt.Errorf("http2: unexpected ALPN protocol %q; want %q", protocol, http2.NextProtoTLS)
+	}
+	return conn, nil
 }
 
 // Get sends an HTTP GET request to the specified URL using the default HTTP2 client
